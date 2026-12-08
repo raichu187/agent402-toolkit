@@ -1,84 +1,79 @@
-# CrewAI pre-pay check example
+# CrewAI x402 pre-pay check
 
-A small, runnable example that lets a CrewAI agent check an x402 paid
-endpoint **before** anything pays for it. The agent has one tool — the
-pre-pay check — and no wallet and no way to pay. Its instructions say:
-do not pay when `fixes > 0`.
-
-Nothing is paid by this example: the check sends one request without a
-payment header, signs nothing, and reads no key.
-
-## What the tool does
-
-`tool.py` defines `PrepayCheckTool`, a CrewAI custom tool that runs
-
-```sh
-npx -y @agent402-dev/pay-server check <url> --json
-```
-
-and returns the CLI's JSON report to the agent:
-
-- `fixes` — how many things about the endpoint's 402 answer need fixing.
-- `findings` — one entry per check (`level`, `code`, `message`),
-  including the price of each payment option (for example
-  "Solana mainnet, 0.05 USDC").
-- `signedOrPaid` — always `false` for a check.
-
-Only https URLs are checked. Plain http is accepted on loopback
-(localhost, 127.0.0.1, ::1) so the local test server below can be used —
-the same carve-out the CLI itself makes. Any other http URL is refused
-by the tool before the CLI is even started.
+A read-only CrewAI example that inspects an x402 endpoint before payment.
+Nothing is paid, signed, or sent with a payment header. No wallet or
+RPC is needed. The CLI runs once per tool instance; repeated agent
+calls reuse the result. Only the exact operator-approved HTTPS URL
+is allowed, including for local tests.
 
 ## Install
 
-Needs Python 3.10+ and Node 18+ (for `npx`).
+Use Python 3.10–3.13 and Node 18+ (for npx).
 
 ```sh
 python -m venv .venv
-. .venv/bin/activate
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-CrewAI needs an LLM key in the environment (for example
-`OPENAI_API_KEY`). The model defaults to `gpt-4o-mini`; set
-`CREWAI_MODEL` to use another model (anything CrewAI/LiteLLM accepts,
-for example `ollama/llama3.2:3b` for a local model).
+The default CrewAI model is `gpt-4o-mini` (requires OPENAI_API_KEY).
+Set CREWAI_MODEL to select another supported model. The --check-only
+option skips the LLM entirely. The npm CLI is pinned to 0.15.6.
 
-## Run
-
-Against a live x402 endpoint (one of the toolkit developer's services,
-0.05 USDC per request — the check itself pays nothing):
+## Live endpoint
 
 ```sh
 python main.py https://agent402-tx-receipts.agent402-ebc.workers.dev/x402/receipts
 ```
 
-The agent's answer reports the price and `fixes: 0`.
+The expected result for a healthy endpoint is its listed price,
+fixes: 0, and a passed preflight. A pass does not authorize payment.
+The endpoint is external and its price or availability may change.
 
-Against a local server that answers a broken 402:
+## Broken local HTTPS endpoint
+
+Create a temporary self-signed TLS certificate for local testing
+only (requires OpenSSL with -addext support):
 
 ```sh
-python local_broken402.py          # serves http://127.0.0.1:8402/paid
-python main.py http://127.0.0.1:8402/paid
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -keyout localhost-key.pem -out localhost.pem \
+  -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+python local_broken402.py
 ```
 
-The check reports `fixes: 1` (the `PAYMENT-REQUIRED` header cannot be
-decoded) and the agent says it will not pay.
+In a second terminal, from the same example directory:
 
-## Files
+```sh
+NODE_EXTRA_CA_CERTS="$PWD/localhost.pem" python main.py https://localhost:8402/paid
+```
 
-- `tool.py` — the CrewAI custom tool (the check itself).
-- `main.py` — one agent, one task: check a URL from the command line
-  and report price, fixes and verdict.
-- `local_broken402.py` — a ~20-line server answering a broken 402, for
-  the will-not-pay case.
-- `requirements.txt` — pinned versions.
+Expected: fixes: 1, an undecodable payment header, and Will not pay.
+The local certificate is trusted explicitly; TLS verification is
+not disabled. Remove the temporary certificate and key after testing.
+These are TLS test credentials, not payment or wallet keys.
 
-## Versions used to run this example
+## Tool output
 
-- Python 3.12.3, crewai 1.15.50 (see `requirements.txt`)
-- Node v24.22.1, `@agent402-dev/pay-server` 0.15.6 (exact version in `tool.py`, fetched by `npx`; the CLI gets only the environment npx needs)
-- The tool checks only the origin given on the command line (scheme, host and port)
-- On Windows run it under WSL: the tool starts `npx` without a shell, and Windows only has `npx.cmd`
-- Model: see the pull request description for the model the runs were
-  made with.
+The CLI JSON includes fixes (count), findings (severity, code,
+message, including price and smallest-unit amount when available),
+and signedOrPaid (false). Invalid URLs and failed or inconsistent
+reports fail closed. No CLI process starts for a non-HTTPS URL.
+The deterministic verdict is authoritative over any LLM explanation.
+
+## Offline regression tests
+
+```sh
+python -m unittest -v test_tool
+```
+
+These mock the CLI and cover refusal before subprocess launch,
+single invocation, clean and broken reports, and failure handling.
+They do not demonstrate real CLI or model connectivity.
+
+## Verification status
+
+Dependencies are pinned in requirements.txt. The example targets
+CrewAI 1.15.50, Pydantic 2.12.5 and pay-server 0.15.6. The default
+model is gpt-4o-mini. Live endpoint and LLM runs have not been
+verified for this practice revision. This is not a new bounty claim.
